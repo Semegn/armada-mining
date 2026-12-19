@@ -37,7 +37,7 @@ const SETTLE_MINUTES = 30;          // post a day's report this long after its d
 const AUTO_POST_DAYS = 3;           // only logs from the last few days are posted automatically
 // The app compares this with its TELEGRAM_BOT_VERSION to warn when this bot needs redeploying.
 // scripts/check-telegram-calc.mjs says what it must be after any change to this file.
-const BOT_VERSION = 'fcd1c55df1';
+const BOT_VERSION = 'f71084c057';
 
 // ---- Copied verbatim from src/App.jsx so the reports match the app exactly. ----
 // ---- Do not edit here. After changing them in App.jsx, copy them again and run ----
@@ -111,13 +111,13 @@ function weeklySnap(inputs, logs, transactions, selectedWeek) {
 
   const reasons = [];
   if (cashOnHand < Number(inputs.target_cash_reserve)) reasons.push('Cash');
-  if (fuelRemainingBarrels < 7) reasons.push('Fuel');
+  if (fuelRemainingBarrels < 2) reasons.push('Fuel');
   if (machineHrsRemaining < 100) reasons.push('Machine Hrs');
   if (profit < 0) reasons.push('Profit');
 
   let status = 'healthy';
-  if (fuelRemainingBarrels < 7 || machineHrsRemaining < 100 || cashOnHand < Number(inputs.target_cash_reserve)) status = 'caution';
-  if (fuelRemainingBarrels < 3 || machineHrsRemaining < 50 || profit < 0) status = 'critical';
+  if (fuelRemainingBarrels < 2 || machineHrsRemaining < 100 || cashOnHand < Number(inputs.target_cash_reserve)) status = 'caution';
+  if (fuelRemainingBarrels < 1 || machineHrsRemaining < 50 || profit < 0) status = 'critical';
 
   return {
     weekEnd, status, reasons,
@@ -280,33 +280,12 @@ const statusText = (snap) => `${STATUS_LABEL[snap.status]}${snap.reasons.length 
 // A monospace line, like one of the app's tiles: label, value, unit, and ⚠ when the tile is red.
 const row = (label, value, unit = '', alert = false) =>
   `${label.padEnd(15)}${String(value).padStart(11)} ${unit}${alert ? ' ⚠' : ''}`.trimEnd();
-const table = (title, rows) => `<b>${title}</b>\n<pre>${escapeHtml(rows.join('\n'))}</pre>`;
 
-// Notes up to ~3,000 characters stay with their entry; longer ones become their own pieces.
-const noteChunks = (text) => {
-  const chunks = [];
-  let current = '';
-  for (const ch of String(text)) {
-    const escaped = escapeHtml(ch);
-    if (current.length + escaped.length > 3500) { chunks.push(current); current = ''; }
-    current += escaped;
-  }
-  if (current) chunks.push(current);
-  return chunks.map((c, i) => (i === 0 ? `📝 ${c}` : c));
-};
-const withNote = (block, note) => {
-  if (!note) return [block];
-  const chunks = noteChunks(note);
-  return chunks.length === 1 && chunks[0].length <= 3000 ? [`${block}\n${chunks[0]}`] : [block, ...chunks];
-};
-
-const txHead = (t) => {
-  let extra = '';
-  if (t.category === 'Gold Sale' && Number(t.gold_grams_sold) > 0) extra = ` (${plain(t.gold_grams_sold)} g)`;
-  if (t.category === 'Fuel' && Number(t.fuel_barrels_topped_up) > 0) extra = ` (+${plain(t.fuel_barrels_topped_up)} barrels)`;
-  if (t.category === 'Machine Rental' && Number(t.machine_hrs_topped_up) > 0) extra = ` (+${plain(t.machine_hrs_topped_up)} hrs)`;
-  return `<code>${t.type === 'expense' ? '−' : '+'}${escapeHtml(fmtETB(t.amount))} ETB</code> ${escapeHtml(`${t.category}${extra}`)}`;
-};
+// Short reports: one compact table of the key figures. Statement entries and notes stay in the app.
+const block = (header, rows) => `${header ? `${header}\n` : ''}<pre>${escapeHtml(rows.join('\n'))}</pre>`;
+const headerLine = (snap, site, title, period) =>
+  `${STATUS_DOT[snap.status]} <b>${escapeHtml(site.name.toUpperCase())}</b> · ${title}\n` +
+  `<b>${period}</b> · ${escapeHtml(statusText(snap))}`;
 
 // The position at the end of `day`: the app's weekly snapshot of everything dated up to that day.
 const endOfDay = ({ inputs, logs, txs }, day) => {
@@ -314,75 +293,40 @@ const endOfDay = ({ inputs, logs, txs }, day) => {
   return weeklySnap(inputs, upTo(logs), upTo(txs), weekStart(day));
 };
 
+// Fuel, machine hours and cash: always fuel; the other two only when they are below their limit.
+const stockRows = (snap, inputs, { excavator = true } = {}) => [
+  row('Cash on hand', fmtETB(snap.cashOnHand), 'ETB', snap.cashOnHand < Number(inputs.target_cash_reserve)),
+  row('Gold on hand', fmtNum(snap.goldOnHand, 1), 'g'),
+  ...(excavator ? [row('Fuel left', fmtBarrels(snap.fuelRemainingBarrels), 'bbl', snap.fuelRemainingBarrels < 2)] : []),
+  ...(excavator && snap.machineHrsRemaining < 100 ? [row('Machine hours', fmtNum(snap.machineHrsRemaining, 0), 'hrs', true)] : []),
+];
+
 function dailyBlocks(data, day) {
-  const { site, inputs, logs, txs } = data;
+  const { site, inputs, logs } = data;
   const snap = endOfDay(data, day);
   const log = logs.find((l) => l.date === day);
-  const entries = txs
-    .filter((t) => t.date === day)
-    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-
-  const blocks = [
-    `${STATUS_DOT[snap.status]} <b>${escapeHtml(site.name.toUpperCase())}</b> · DAILY REPORT\n` +
-      `<b>${prettyDate(day)}</b> · ${escapeHtml(statusText(snap))}`,
-  ];
-  if (log) {
-    blocks.push(...withNote(table('DAILY LOG', [
-      row('Gold produced', plain(log.gold_g), 'g'),
-      row('Clean hours', plain(log.cleaning_hrs), 'hrs'),
-      row('Prep hours', plain(log.prep_hrs), 'hrs'),
-      row('Idle hours', plain(log.idle_hrs), 'hrs'),
-      row('Fuel used', plain(log.fuel_received_barrels), 'bbl'),
-    ]), log.notes));
-  } else {
-    blocks.push('<b>DAILY LOG</b>\n⚠ No daily log entered for this day.');
-  }
-  if (entries.length === 0) blocks.push('<b>STATEMENT</b>\nNo entries.');
-  entries.forEach((t, i) => blocks.push(...withNote(`${i === 0 ? '<b>STATEMENT</b>\n' : ''}${txHead(t)}`, t.notes)));
-  blocks.push(table('WORKING CAPITAL · end of day', [
-    row('Cash on hand', fmtETB(snap.cashOnHand), 'ETB', snap.cashOnHand < Number(inputs.target_cash_reserve)),
-    row('Gold on hand', fmtNum(snap.goldOnHand, 1), 'g'),
-    row('Fuel remaining', fmtBarrels(snap.fuelRemainingBarrels), 'bbl', snap.fuelRemainingBarrels < 7),
-    row('Machine hours', fmtNum(snap.machineHrsRemaining, 0), 'hrs', snap.machineHrsRemaining < 100),
-  ]));
-  blocks.push(table('PRODUCTION · to date', [
-    row('Gold produced', fmtNum(snap.grossGold, 1), 'g'),
-    row('Efficiency', fmtNum(snap.avgGperHr, 2), 'g/hr', snap.avgGperHr < Number(inputs.efficiency_threshold) && snap.totalHrs > 0),
-  ]));
-  return blocks;
+  const header = headerLine(snap, site, 'DAILY', prettyDate(day));
+  const today = log ? [
+    row('Gold today', plain(log.gold_g), 'g'),
+    row('Clean hours', plain(log.cleaning_hrs), 'hrs'),
+    row('Fuel used', plain(log.fuel_received_barrels), 'bbl'),
+  ] : [];
+  return [block(`${header}${log ? '' : '\n⚠ No daily log entered for this day.'}`, [...today, ...stockRows(snap, inputs)])];
 }
 
-// Same figures as the Weekly tab for the week that starts on `monday`.
+// The week that starts on `monday`: what it produced, and where things stand at its end.
 function weeklyBlocks({ site, inputs, logs, txs }, monday) {
   const snap = weeklySnap(inputs, logs, txs, monday);
-  return [
-    `${STATUS_DOT[snap.status]} <b>${escapeHtml(site.name.toUpperCase())}</b> · WEEKLY SUMMARY\n` +
-      `<b>${prettyDate(monday)} – ${prettyDate(snap.weekEnd)}</b>\n` +
-      `End-of-week status: ${escapeHtml(statusText(snap))}\n` +
-      `${snap.logCount} logs · ${snap.txCount} statement entries · through ${snap.weekEnd}`,
-    table('WORKING CAPITAL', [
-      row('Cash on hand', fmtETB(snap.cashOnHand), 'ETB', snap.cashOnHand < Number(inputs.target_cash_reserve)),
-      row('Gold on hand', fmtNum(snap.goldOnHand, 1), 'g'),
-      row('Gold sold', fmtNum(snap.goldSold, 1), 'g'),
-      row('Fuel remaining', fmtBarrels(snap.fuelRemainingBarrels), 'bbl', snap.fuelRemainingBarrels < 7),
-      row('Machine hours', fmtNum(snap.machineHrsRemaining, 0), 'hrs', snap.machineHrsRemaining < 100),
-    ]),
-    table('PRODUCTION · cumulative to week end', [
-      row('Gold produced', fmtNum(snap.grossGold, 1), 'g'),
-      row('Net saleable', fmtNum(snap.netSaleableGold, 1), 'g'),
-      row('Total hours', fmtNum(snap.totalHrs, 0), 'hrs'),
-      row('Clean / prep', `${fmtNum(snap.cleaningHrs, 0)} / ${fmtNum(snap.prepHrs, 0)}`, 'hrs'),
-      row('Efficiency', fmtNum(snap.avgGperHr, 2), 'g/hr', snap.avgGperHr < Number(inputs.efficiency_threshold) && snap.totalHrs > 0),
-    ]),
-    table('FINANCIALS · cumulative to week end', [
-      row('Revenue', fmtETB(snap.goldSaleRevenue), 'ETB'),
-      row('Operating costs', fmtETB(snap.totalCosts), 'ETB', snap.costPerGram > Number(inputs.gold_price)),
-      row('Cost per gram', fmtETB(snap.costPerGram), 'ETB/g'),
-      row('Profit share', fmtETB(snap.profitSharePaid), 'ETB'),
-      row('Net profit', fmtETB(snap.profit), 'ETB', snap.profit < 0),
-    ]),
-  ];
+  const week = logs.filter((l) => l.date >= monday && l.date <= snap.weekEnd);
+  const sum = (k) => week.reduce((s, l) => s + (Number(l[k]) || 0), 0);
+  return [block(headerLine(snap, site, 'WEEKLY', `${prettyDate(monday)} – ${prettyDate(snap.weekEnd)}`), [
+    row('Gold this week', fmtNum(sum('gold_g'), 1), 'g'),
+    row('Clean hours', fmtNum(sum('cleaning_hrs'), 0), 'hrs'),
+    row('Net profit', fmtETB(snap.profit), 'ETB', snap.profit < 0),
+    ...stockRows(snap, inputs),
+  ])];
 }
+
 
 // ---------- Primary sites: figures, AI write-up and sample photos ----------
 
@@ -392,7 +336,6 @@ const round = (n, d = 2) => (n === null || n === undefined || !Number.isFinite(N
 const datedUpTo = (rows, day) => rows.filter((r) => r.date <= day);
 const datedIn = (rows, from, to) => rows.filter((r) => r.date >= from && r.date <= to);
 const isOpenOn = (s, day) => (!s.opened_on || s.opened_on <= day) && (!s.closed_on || s.closed_on > day);
-const pitLine = (name, text) => `${String(name).slice(0, 12).padEnd(13)}${text}`;
 
 // The position at the end of `day`: the app's primary snapshot of everything dated up to it.
 const primaryEndOf = (data, day) => primarySnap(data.inputs, data.shafts, datedUpTo(data.sacks, day),
@@ -467,70 +410,33 @@ function primaryFacts(data, from, to) {
   };
 }
 
-// The exact figures, posted under the write-up (or alone when the AI is not available).
+// The key figures, posted under the short write-up (or alone when the AI is not available).
 function primaryFigureBlocks(data, from, to, title) {
   const { site, inputs } = data;
   const snap = primaryEndOf(data, to);
   const f = primaryFacts(data, from, to);
-  const blocks = [
-    `${STATUS_DOT[snap.status]} <b>${escapeHtml(site.name.toUpperCase())}</b> · ${title}\n` +
-      `<b>${from === to ? prettyDate(to) : `${prettyDate(from)} – ${prettyDate(to)}`}</b> · ${escapeHtml(statusText(snap))}`,
-  ];
+  const daily = from === to;
   const dug = f.pits_and_shafts.filter((p) => p.sacks_in_period !== null);
-  if (from === to && dug.length === 0) blocks.push('<b>DAILY ENTRY</b>\n⚠ No daily entry for this day.');
-  if (f.pits_and_shafts.length > 0) {
-    blocks.push(`<b>PITS & SHAFTS</b>\n<pre>${escapeHtml(f.pits_and_shafts.map((p) => pitLine(p.name,
-      `${p.sacks_in_period === null ? '–' : plain(p.sacks_in_period)} sk · ${p.depth_m === null ? '–' : plain(p.depth_m)} m · ` +
-      `${p.vein ? VEIN_WORDS[p.vein] : '–'}${p.vein_lost_days >= 3 ? ' ⚠' : ''}${p.ready_for_production ? ' ⭐' : ''}`)).join('\n'))}</pre>`);
-  }
-  if (f.milling_results.length > 0) {
-    blocks.push(`<b>RESULTS</b>\n<pre>${escapeHtml(f.milling_results.map((r) => pitLine(r.pit,
-      `${plain(r.gold_g)} g / ${plain(r.sacks_milled)} sk = ${plain(r.grams_per_sack)} g/sk${r.phase === 'production' ? ' (prod)' : ''}`)).join('\n'))}</pre>`);
-  }
-  if (f.excavator) {
-    const e = f.excavator;
-    blocks.push(table('EXCAVATOR', [
-      row('Expl / prod', `${plain(e.exploration_hrs)} / ${plain(e.production_hrs)}`, 'hrs'),
-      row('Idle', plain(e.idle_hrs), 'hrs'),
-      row('Fuel exc / mill', `${plain(e.excavator_fuel_barrels)} / ${plain(e.mill_fuel_barrels)}`, 'bbl'),
-    ]));
-  }
-  if (from === to) {
-    const entries = datedIn(data.txs, from, to).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-    if (entries.length === 0) blocks.push('<b>STATEMENT</b>\nNo entries.');
-    entries.forEach((t, i) => blocks.push(...withNote(`${i === 0 ? '<b>STATEMENT</b>\n' : ''}${txHead(t)}`, t.notes)));
-  }
-  blocks.push(table('FINANCE · to date', [
-    row('Cash on hand', fmtETB(snap.cashOnHand), 'ETB', snap.cashOnHand < Number(inputs.target_cash_reserve)),
-    row('Gold on hand', fmtNum(snap.goldOnHand, 1), 'g'),
-    row('Landowner', fmtNum(snap.landownerGold, 1), 'g'),
-    row('Investors', fmtNum(snap.netSaleableGold, 1), 'g'),
-    row('Costs', fmtETB(snap.totalCosts), 'ETB'),
-    row('Net profit', fmtETB(snap.profit), 'ETB', snap.profit < 0),
-    ...(snap.excavatorOn ? [
-      row('Fuel left', fmtBarrels(snap.fuelRemainingBarrels), 'bbl', snap.fuelRemainingBarrels < 7),
-      row('Machine hours', fmtNum(snap.machineHrsRemaining, 0), 'hrs', snap.machineHrsRemaining < 100),
-    ] : []),
-  ]));
-  blocks.push(table('GEOLOGY · to date', [
-    row('Gold', fmtNum(snap.grossGold, 1), 'g'),
-    row('Expl / prod', `${fmtNum(snap.explorationGold, 1)} / ${fmtNum(snap.productionGold, 1)}`, 'g'),
-    row('Grade', fmtNum(snap.gPerSack, 2), 'g/sack'),
-    row('Sacks waiting', plain(snap.sacksWaiting), 'sacks'),
-  ]));
-  return blocks;
+  const milled = f.milling_results;
+  const header = headerLine(snap, site, title, daily ? prettyDate(to) : `${prettyDate(from)} – ${prettyDate(to)}`) +
+    (daily && dug.length === 0 ? '\n⚠ No daily entry for this day.' : '');
+  // Header and table are separate blocks so the write-up can go between them.
+  return [header, block('', [
+    row(daily ? 'Sacks dug' : 'Sacks this week', plain(dug.reduce((s, p) => s + p.sacks_in_period, 0)), 'sk'),
+    row('Gold milled', plain(milled.reduce((s, r) => s + r.gold_g, 0)), 'g'),
+    row('Grade to date', fmtNum(snap.gPerSack, 2), 'g/sk'),
+    ...stockRows(snap, inputs, { excavator: snap.excavatorOn }),
+  ])];
 }
+
 
 const AI_INSTRUCTIONS = `You write the report a gold mining company posts to its private Telegram channel for its partners and investors. The site is a primary (hard-rock) gold mine in Ethiopia: ore is dug from excavator pits and hand-dug shafts, carried in sacks, and milled at the company's own mill. All gold is split between the landowner and the investors by the landowner share.
 
-You receive the facts for one day or one week as JSON. Write the report from those facts:
-- Use only the numbers and facts in the JSON. Never estimate, add up or invent a figure that is not given. If something is missing, say so plainly.
-- Start with one or two sentences on the most important thing that happened.
-- Then the pits and shafts: digging progress, depth, whether the vein was found or lost, grades from the mill, which ones look promising and which are worrying. A vein lost for 3 days or more, or a pit marked ready_for_production, deserves a mention.
-- Describe the samples in your own words from their descriptions, saying which pit and depth they came from and whether gold was visible.
-- Then money: cash, costs, the landowner and investors' gold, and fuel and machine hours if they are given. Point out anything below its target.
-- Finish with one short line on what to watch next.
-- Plain, warm, professional English for business partners. No headings, no bullet lists, no markdown, no emoji. Short paragraphs. At most 1,200 characters.
+You receive the facts for one day or one week as JSON. Write a very short report from those facts:
+- Use only the numbers and facts in the JSON. Never estimate, add up or invent a figure that is not given.
+- Two or three sentences in total: the most important thing that happened, any pit or shaft that needs attention (a vein lost for 3 days or more, a pit ready_for_production, visible gold in a sample), and anything below its target.
+- The key figures are posted under your text as a table, so don't repeat them all.
+- Plain, warm, professional English for business partners. No headings, no lists, no markdown, no emoji. At most 400 characters.
 - Grams per sack against the production cut-off is what decides exploration versus production.`;
 
 let ai = null;
@@ -541,7 +447,7 @@ async function aiStory(facts) {
     ai ??= new Anthropic({ apiKey: ANTHROPIC_KEY, timeout: 60000, maxRetries: 1 });
     const response = await ai.beta.messages.create({
       model: AI_MODEL,
-      max_tokens: 8000,
+      max_tokens: 2000,
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',
       output_config: { effort: 'medium' },
@@ -550,7 +456,7 @@ async function aiStory(facts) {
     });
     if (response.stop_reason === 'refusal') return null;
     const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
-    return text ? text.slice(0, 3000) : null;
+    return text ? text.slice(0, 600) : null;
   } catch (e) {
     console.error(`telegram-reports AI: ${safe(e)}`);
     return null;
@@ -563,8 +469,8 @@ async function primaryBlocks(data, from, to, title) {
   if (!story) return figures;
   return [figures[0], `✍️ ${escapeHtml(story)}`, ...figures.slice(1)];
 }
-const primaryDailyBlocks = (data, day) => primaryBlocks(data, day, day, 'DAILY REPORT');
-const primaryWeeklyBlocks = (data, monday) => primaryBlocks(data, monday, addDays(monday, 6), 'WEEKLY SUMMARY');
+const primaryDailyBlocks = (data, day) => primaryBlocks(data, day, day, 'DAILY');
+const primaryWeeklyBlocks = (data, monday) => primaryBlocks(data, monday, addDays(monday, 6), 'WEEKLY');
 
 // Either kind of site: the report blocks for a day, or for the week starting `monday`.
 const reportDaily = (data, day) => (data.primary ? primaryDailyBlocks(data, day) : dailyBlocks(data, day));
@@ -598,8 +504,9 @@ async function sendSamplePhotos(chatId, data, day, { silent = false, gap = LIVE_
   }
 }
 
+// A corrected report shows only that it was corrected; who changed what is in the app's Change History.
 const withCorrections = (blocks, corrections) =>
-  corrections.length > 0 ? [...blocks, corrections.map((c) => `✏️ ${escapeHtml(c)}`).join('\n')] : blocks;
+  corrections.length > 0 ? [...blocks, `<i>✏️ Corrected after posting${corrections.length > 1 ? ` (${corrections.length}×)` : ''}</i>`] : blocks;
 
 // Pack blocks into messages under the limit, splitting only between blocks so HTML tags stay whole.
 const pack = (blocks) => {
@@ -906,7 +813,7 @@ async function runScheduled(kind) {
 }
 
 // A daily log or statement entry changed. If its day's report (or that week's summary)
-// is already in the channel: update it in place, and post a short notice so readers see it.
+// is already in the channel: update it in place, quietly (no separate notice is posted).
 async function recordChanged(auditId) {
   const { data: audit, error } = await db.from('audit_log').select('*').eq('id', auditId).maybeSingle();
   if (error) throw new Error(`audit_log: ${error.message}`);
@@ -940,10 +847,6 @@ async function recordChanged(auditId) {
     const line = `Edited ${when} by ${who}: ${change.text}`;
     if (daily) await rewrite(daily, await reportDaily(data, day), [...daily.corrections, line]);
     if (weekly) await rewrite(weekly, await reportWeekly(data, weekStart(day)), [...weekly.corrections, line]);
-    const notice = `${change.icon} <b>${change.title}</b> · ${daily ? 'report of' : 'entry for'} ${prettyDate(day)}\n` +
-      `${escapeHtml(change.text)}\n<i>by ${escapeHtml(who)} · ${when}</i>`;
-    const replyTo = (daily || weekly).message_ids[0];
-    await sendText(channel.chat_id, notice, { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } });
     updated.push(day);
   }
   return { updated };

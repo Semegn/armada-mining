@@ -149,11 +149,16 @@ One-time setup:
 If a channel doesn't appear under Find channels, post any message in it and try again.
 Telegram only shows the bot the last 24 hours of activity.
 
+Reports are kept short: one small table of key figures (today's gold, hours and fuel,
+cash and gold on hand, fuel left, and machine hours only when they run low). Statement
+entries and notes stay in the app. Primary sites add a two- or three-sentence write-up by
+Claude above the table, and the day's sample photos after it.
+
 Corrections: when a daily log or statement entry changes for a day whose report is
-already in the channel, that report (and its week's summary) is updated in place with an
-"Edited … by …" line at the bottom. A short correction notice is also posted as a reply,
-because Telegram doesn't notify readers of edits. Later reports aren't rewritten; the next
-daily report shows the corrected totals.
+already in the channel, that report (and its week's summary) is quietly updated in place
+with a "✏️ Corrected after posting" line. No separate notice is posted; who changed what is
+in the app's Change History. Later reports aren't rewritten; the next daily report shows
+the corrected totals.
 
 Whenever `supabase/functions/telegram-reports/index.ts` changes, paste the new version into
 the function in Supabase and deploy again. The Telegram Reports section in the app shows a

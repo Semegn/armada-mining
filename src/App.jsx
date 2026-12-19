@@ -1153,13 +1153,13 @@ function weeklySnap(inputs, logs, transactions, selectedWeek) {
 
   const reasons = [];
   if (cashOnHand < Number(inputs.target_cash_reserve)) reasons.push('Cash');
-  if (fuelRemainingBarrels < 7) reasons.push('Fuel');
+  if (fuelRemainingBarrels < 2) reasons.push('Fuel');
   if (machineHrsRemaining < 100) reasons.push('Machine Hrs');
   if (profit < 0) reasons.push('Profit');
 
   let status = 'healthy';
-  if (fuelRemainingBarrels < 7 || machineHrsRemaining < 100 || cashOnHand < Number(inputs.target_cash_reserve)) status = 'caution';
-  if (fuelRemainingBarrels < 3 || machineHrsRemaining < 50 || profit < 0) status = 'critical';
+  if (fuelRemainingBarrels < 2 || machineHrsRemaining < 100 || cashOnHand < Number(inputs.target_cash_reserve)) status = 'caution';
+  if (fuelRemainingBarrels < 1 || machineHrsRemaining < 50 || profit < 0) status = 'critical';
 
   return {
     weekEnd, status, reasons,
@@ -1238,7 +1238,7 @@ function WeeklyReport({ inputs, logs, transactions }) {
                 <Tile label={t('tile.goldOnHand')} value={fmtNum(snap.goldOnHand, 1)} unit={t('tile.grams')}
                   sub={`${fmtNum(snap.goldSold, 1)}g sold`} />
                 <Tile label={t('tile.fuelRemaining')} value={fmtBarrels(snap.fuelRemainingBarrels)} unit={t('tile.barrels')}
-                  sub={`${t('tile.asOf')} ${snap.weekEnd}`} alert={snap.fuelRemainingBarrels < 7} />
+                  sub={`${t('tile.asOf')} ${snap.weekEnd}`} alert={snap.fuelRemainingBarrels < 2} />
                 <Tile label={t('tile.machineHours')} value={fmtNum(snap.machineHrsRemaining, 0)} unit={t('tile.hours')}
                   sub={`${t('tile.asOf')} ${snap.weekEnd}`} alert={snap.machineHrsRemaining < 100} />
               </div>
@@ -1536,13 +1536,13 @@ function Dashboard({ site, inputs, logs, transactions }) {
     // Status + reasons
     const reasons = [];
     if (cashOnHand < Number(inputs.target_cash_reserve)) reasons.push('Cash');
-    if (fuelRemainingBarrels < 7) reasons.push('Fuel');
+    if (fuelRemainingBarrels < 2) reasons.push('Fuel');
     if (machineHrsRemaining < 100) reasons.push('Machine Hrs');
     if (profit < 0) reasons.push('Profit');
 
     let status = 'healthy';
-    if (fuelRemainingBarrels < 7 || machineHrsRemaining < 100 || cashOnHand < Number(inputs.target_cash_reserve)) status = 'caution';
-    if (fuelRemainingBarrels < 3 || machineHrsRemaining < 50 || profit < 0) status = 'critical';
+    if (fuelRemainingBarrels < 2 || machineHrsRemaining < 100 || cashOnHand < Number(inputs.target_cash_reserve)) status = 'caution';
+    if (fuelRemainingBarrels < 1 || machineHrsRemaining < 50 || profit < 0) status = 'critical';
 
     return {
       latestLogDate: latestLog?.date,
@@ -1585,7 +1585,7 @@ function Dashboard({ site, inputs, logs, transactions }) {
             sub={`${fmtNum(calc.goldSold, 1)}g ${t('tile.goldSold') || 'sold'}`} />
           <Tile label={t('tile.fuelRemaining')} value={fmtBarrels(calc.fuelRemainingBarrels)} unit={t('tile.barrels')}
             sub={calc.fuelRunwayDays !== null ? `${fmtNum(calc.fuelRunwayDays, 1)} ${t('tile.days')}` : '—'}
-            alert={calc.fuelRemainingBarrels < 7} />
+            alert={calc.fuelRemainingBarrels < 2} />
           <Tile label={t('tile.machineHours')} value={fmtNum(calc.machineHrsRemaining, 0)} unit={t('tile.hours')}
             sub={calc.machineRunwayDays !== null ? `${fmtNum(calc.machineRunwayDays, 1)} ${t('tile.days')}` : '—'}
             alert={calc.machineHrsRemaining < 100} />
@@ -1851,7 +1851,7 @@ function PrimaryDashboard({ inputs, shafts, sackCounts, results, excavatorLogs, 
           {calc.excavatorOn && (
             <>
               <Tile label={t('tile.fuelRemaining')} value={fmtBarrels(calc.fuelRemainingBarrels)} unit={t('tile.barrels')}
-                  sub={calc.fuelRunwayDays !== null ? `${fmtNum(calc.fuelRunwayDays, 1)} ${t('tile.days')}` : '—'} alert={calc.fuelRemainingBarrels < 7} />
+                  sub={calc.fuelRunwayDays !== null ? `${fmtNum(calc.fuelRunwayDays, 1)} ${t('tile.days')}` : '—'} alert={calc.fuelRemainingBarrels < 2} />
               <Tile label={t('tile.machineHours')} value={fmtNum(calc.machineHrsRemaining, 0)} unit={t('tile.hours')}
                   sub={calc.machineRunwayDays !== null ? `${fmtNum(calc.machineRunwayDays, 1)} ${t('tile.days')}` : '—'} alert={calc.machineHrsRemaining < 100} />
             </>
@@ -3028,7 +3028,7 @@ function ExcavatorLogs({ site, logs, inputs, transactions, profile, onRefresh })
               </div>
               <div>
                 {fmtBarrels(barrelsOf(form))} {t('exc.barrelsToday')} · {t('exc.fuelLeft')} {fmtBarrels(now.fuelRemainingBarrels)} →{' '}
-                <span className={`font-semibold ${fuelAfter < 7 ? 'text-red-700' : 'text-stone-900'}`}>{fmtBarrels(fuelAfter)}</span>
+                <span className={`font-semibold ${fuelAfter < 2 ? 'text-red-700' : 'text-stone-900'}`}>{fmtBarrels(fuelAfter)}</span>
               </div>
             </div>
           )}
@@ -3737,7 +3737,7 @@ function Inputs({ site, inputs, profile, onRefresh }) {
 // ============================================================
 // The bot runs in Supabase and is deployed by hand, so it can fall behind the app.
 // scripts/check-telegram-calc.mjs keeps this equal to BOT_VERSION in the bot's code.
-const TELEGRAM_BOT_VERSION = 'fcd1c55df1';
+const TELEGRAM_BOT_VERSION = 'f71084c057';
 const TELEGRAM_BOT_FILE = 'https://github.com/Semegn/armada-mining/blob/main/supabase/functions/telegram-reports/index.ts';
 
 function TelegramSettings({ site, profile }) {
