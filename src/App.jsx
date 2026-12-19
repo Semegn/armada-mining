@@ -657,6 +657,19 @@ const EN_STRINGS = {
   'hist.excavatorDay': 'Excavator day',
   'hist.f.sack_kg': 'Sack Weight', 'hist.f.cutoff_g_per_sack': 'Production Cut-off', 'hist.f.excavator_on': 'Excavator on this site',
   'common.yes': 'Yes', 'common.no': 'No',
+  'reset.title': 'Balance Reset', 'reset.subtitle': 'Set balances to what was counted on site — super admin only',
+  'reset.date': 'Counted on', 'reset.fuel': 'Fuel left', 'reset.hrs': 'Machine hours left', 'reset.cash': 'Cash on hand',
+  'reset.leaveBlank': 'Leave blank to keep', 'reset.appSays': 'App says', 'reset.reason': 'Reason',
+  'reset.reasonHint': 'e.g. Barrels counted at the site store; cash counted with the site manager.',
+  'reset.save': 'Reset Balances',
+  'reset.help': 'Past entries, production and profit are not changed. From this date the app counts on from these figures.',
+  'reset.needDate': 'Choose the date the count was made.', 'reset.needFigure': 'Enter at least one counted figure.',
+  'reset.noNegative': 'Counted figures cannot be negative.', 'reset.needReason': 'Say why the balances are being reset.',
+  'reset.confirmDelete': 'Delete this reset? The balances go back to the calculated figures.',
+  'reset.missingTable': 'Balance resets need a database update first: run docs/migrations/009_balance_resets.sql in Supabase.',
+  'hist.balanceReset': 'Balance reset',
+  'hist.f.fuel_barrels': 'Fuel left (counted)', 'hist.f.machine_hrs': 'Machine hours left (counted)',
+  'hist.f.cash_etb': 'Cash on hand (counted)', 'hist.f.reason': 'Reason',
 };
 
 const SUPPORTED_LOCALES = [
@@ -1167,7 +1180,7 @@ function weeklySnap(inputs, logs, transactions, selectedWeek) {
     grossGold, netSaleableGold, goldSold, goldOnHand, cleaningHrs, prepHrs, totalHrs,
     avgGperHr: totalHrs > 0 ? grossGold / totalHrs : 0,
     goldSaleRevenue, totalCosts, profitSharePaid, profit, costPerGram, cashOnHand,
-    logCount: snapLogs.length, txCount: snapTxs.length,
+    logCount: snapLogs.length, txCount: snapTxs.filter((t) => !t.reset).length,
   };
 }
 
@@ -1280,6 +1293,7 @@ const HISTORY_PAGE_SIZE = 50;
 
 // Fields shown per table, in display order, with their translation keys.
 const HISTORY_FIELDS = {
+  balance_resets: [['date', 'reset.date'], ...['fuel_barrels', 'machine_hrs', 'cash_etb', 'reason'].map((key) => [key, `hist.f.${key}`])],
   daily_logs: [
     ['date', 'daily.date'], ['gold_g', 'daily.goldProduced'], ['cleaning_hrs', 'daily.cleaningHours'],
     ['prep_hrs', 'daily.prepHours'], ['idle_hrs', 'daily.idleHours'],
@@ -1323,11 +1337,12 @@ const HISTORY_FIELDS = {
 const HISTORY_TITLE_FIELDS = {
   daily_logs: ['date'], transactions: ['date', 'category', 'amount'],
   shafts: ['name'], sack_counts: ['date', 'shaft_id'], shaft_samples: ['date', 'shaft_id'], milling_results: ['date', 'shaft_id'], excavator_logs: ['date'],
+  balance_resets: ['date'],
 };
 // Bookkeeping columns that change on every save and mean nothing to readers.
 const HISTORY_IGNORED_FIELDS = new Set([
   'id', 'site_id', 'created_at', 'updated_at', 'synced_at', 'created_offline',
-  'logged_by', 'entered_by', 'updated_by', 'week_start',
+  'logged_by', 'entered_by', 'updated_by', 'week_start', 'created_by',
 ]);
 
 const asRecord = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
@@ -1385,6 +1400,7 @@ function HistoryEntry({ entry, shaftNames = {} }) {
   if (entry.table_name === 'milling_results') title = `${t('hist.millingResult')} · ${row.date || '—'} · ${valueOf('shaft_id', row.shaft_id)}`;
   if (entry.table_name === 'shaft_samples') title = `${t('hist.sample')} · ${row.date || '—'} · ${valueOf('shaft_id', row.shaft_id)}`;
   if (entry.table_name === 'excavator_logs') title = `${t('hist.excavatorDay')} · ${row.date || '—'}`;
+  if (entry.table_name === 'balance_resets') title = `${t('hist.balanceReset')} · ${row.date || '—'}`;
 
   const who = entry.changed_by ? (entry.changed_by_name || t('hist.unknownUser')) : t('hist.system');
 
@@ -1554,7 +1570,7 @@ function Dashboard({ site, inputs, logs, transactions }) {
       avgGperHr: totalHrs > 0 ? grossGold / totalHrs : 0,
       status, reasons,
       logCount: logs.length,
-      txCount: transactions.length,
+      txCount: transactions.filter((t) => !t.reset).length,
     };
   }, [inputs, logs, transactions]);
 
@@ -1757,6 +1773,40 @@ function primarySnap(inputs, shafts, sackCounts, results, excavatorLogs, transac
     fuelRunwayDays: avgDailyFuel > 0 ? snap.fuelRemainingBarrels / avgDailyFuel : null,
     machineRunwayDays: avgDailyHrs > 0 ? snap.machineHrsRemaining / avgDailyHrs : null,
   };
+}
+
+// Balance resets: fuel, machine hours or cash counted on site by the super admin on a date.
+// Each reset adds statement rows dated that day (marked reset: true) that move the calculated
+// balance to the counted figure, so every total after it counts on from the real number.
+// They cost nothing and are not gold sales, so profit and production stay as recorded.
+// balanceAt(transactions, date) gives the snapshot at the end of `date` from those transactions.
+function withResets(transactions, resets, balanceAt) {
+  const isSet = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+  const ordered = [...(resets || [])].sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1)
+    : String(a.created_at || '').localeCompare(String(b.created_at || ''))));
+  let rows = transactions;
+  const gaps = [];
+  for (const r of ordered) {
+    const now = balanceAt(rows.filter((t) => t.date <= r.date), r.date);
+    const gap = { reset: r, fuel: null, hrs: null, cash: null };
+    const added = [];
+    if (isSet(r.fuel_barrels)) {
+      gap.fuel = { from: now.fuelRemainingBarrels, to: Number(r.fuel_barrels) };
+      added.push({ type: 'expense', category: 'Fuel', amount: 0, fuel_barrels_topped_up: gap.fuel.to - gap.fuel.from });
+    }
+    if (isSet(r.machine_hrs)) {
+      gap.hrs = { from: now.machineHrsRemaining, to: Number(r.machine_hrs) };
+      added.push({ type: 'expense', category: 'Machine Rental', amount: 0, machine_hrs_topped_up: gap.hrs.to - gap.hrs.from });
+    }
+    if (isSet(r.cash_etb)) {
+      gap.cash = { from: now.cashOnHand, to: Number(r.cash_etb) };
+      added.push({ type: 'credit', category: 'Balance Reset', amount: gap.cash.to - gap.cash.from });
+    }
+    rows = [...rows, ...added.map((x) => ({ ...x, id: `reset-${r.id}-${x.category}`, site_id: r.site_id, date: r.date,
+      created_at: r.created_at, reset: true }))];
+    gaps.push(gap);
+  }
+  return { transactions: rows, gaps };
 }
 
 function PhaseBadge({ phase }) {
@@ -3574,6 +3624,134 @@ function Transactions({ site, transactions, profile, onRefresh, expenseCategorie
 // ============================================================
 // INPUTS (super admin only)
 // ============================================================
+// Super admin: set fuel, machine hours or cash to what was counted on site. Past entries,
+// production and profit are not changed; from that date on the app counts from the counted figure.
+function BalanceResets({ site, inputs, profile, resets, balance, onRefresh }) {
+  const { t } = useT();
+  const emptyForm = { date: todayISO(), fuel_barrels: '', machine_hrs: '', cash_etb: '', reason: '' };
+  const [form, setForm] = useState(emptyForm);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [savedAt, setSavedAt] = useState(null);
+  const stock = !isPrimarySite(site) || !!inputs?.excavator_on;   // fuel and machine hours are tracked
+  const now = form.date ? balance.at(form.date) : null;
+
+  if (resets === null) return null;
+  if (resets === 'missing') {
+    return (
+      <div className="bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900">
+        <div className="uppercase tracking-widest font-semibold mb-1">{t('reset.title')}</div>
+        {t('reset.missingTable')}
+      </div>
+    );
+  }
+
+  const fields = [
+    ...(stock ? [
+      { key: 'fuel_barrels', label: t('reset.fuel'), unit: 'bbl', app: now?.fuelRemainingBarrels, fmt: fmtBarrels },
+      { key: 'machine_hrs', label: t('reset.hrs'), unit: 'hrs', app: now?.machineHrsRemaining, fmt: (n) => fmtNum(n, 0) },
+    ] : []),
+    { key: 'cash_etb', label: t('reset.cash'), unit: 'ETB', app: now?.cashOnHand, fmt: fmtETB },
+  ];
+  const filled = fields.filter((f) => form[f.key] !== '' && Number.isFinite(Number(form[f.key])));
+
+  const handleSave = async () => {
+    setError('');
+    if (!form.date) { setError(t('reset.needDate')); return; }
+    if (filled.length === 0) { setError(t('reset.needFigure')); return; }
+    if (filled.some((f) => Number(form[f.key]) < 0)) { setError(t('reset.noNegative')); return; }
+    if (!form.reason.trim()) { setError(t('reset.needReason')); return; }
+    setSaving(true);
+    const payload = { site_id: site.id, date: form.date, reason: form.reason.trim(), created_by: profile.id };
+    filled.forEach((f) => { payload[f.key] = Number(form[f.key]); });
+    const { error: err } = await supabase.from('balance_resets').insert(payload);
+    setSaving(false);
+    if (err) { setError(err.message); return; }
+    setForm(emptyForm);
+    setSavedAt(new Date());
+    onRefresh();
+  };
+
+  const handleDelete = async (r) => {
+    if (!window.confirm(t('reset.confirmDelete'))) return;
+    setError('');
+    const { data, error: err } = await supabase.from('balance_resets').delete().eq('id', r.id).select();
+    if (err) { setError(err.message); return; }
+    if (!data || data.length === 0) { setError(t('edit.notSaved')); return; }
+    onRefresh();
+  };
+
+  const gapLine = (label, g, fmt, unit) => {
+    if (!g) return null;
+    const diff = g.to - g.from;
+    return (
+      <div>
+        {label}: {fmt(g.from)} → <span className="font-semibold text-stone-900">{fmt(g.to)}</span> {unit}
+        <span className={diff < 0 ? 'text-red-700' : 'text-emerald-700'}> ({diff >= 0 ? '+' : '−'}{fmt(Math.abs(diff))})</span>
+      </div>
+    );
+  };
+  const history = [...balance.gaps].reverse();
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <div>
+          <div className="text-[10px] uppercase tracking-widest text-stone-500">{t('reset.title')}</div>
+          <div className="text-sm text-stone-600">{t('reset.subtitle')}</div>
+        </div>
+        {savedAt && <div className="text-[10px] text-emerald-700 uppercase tracking-widest">{t('lang.saved')} {savedAt.toLocaleTimeString()}</div>}
+      </div>
+
+      <div className="bg-white border border-stone-200 p-4 space-y-3">
+        <div className="max-w-xs">
+          <label className={LABEL_CLS}>{t('reset.date')}</label>
+          <input type="date" value={form.date} max={todayISO()} onChange={(e) => setForm({ ...form, date: e.target.value })} className={INPUT_CLS} />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {fields.map((f) => (
+            <div key={f.key}>
+              <label className={LABEL_CLS}>{f.label} ({f.unit})</label>
+              <input type="number" step="any" min="0" value={form[f.key]} placeholder={t('reset.leaveBlank')}
+                onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} className={INPUT_CLS} />
+              <div className="text-[10px] text-stone-500 mt-1">
+                {t('reset.appSays')} {f.app === undefined || f.app === null ? '—' : `${f.fmt(f.app)} ${f.unit}`}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div>
+          <label className={LABEL_CLS}>{t('reset.reason')}</label>
+          <textarea rows={2} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })}
+            placeholder={t('reset.reasonHint')} className={INPUT_CLS} />
+        </div>
+        <ErrorBox error={error} />
+        <div className="flex items-center gap-3">
+          <button onClick={handleSave} disabled={saving} className={SAVE_CLS}>{saving ? t('inputs.saving') : t('reset.save')}</button>
+          <span className="text-[10px] text-stone-500">{t('reset.help')}</span>
+        </div>
+      </div>
+
+      {history.length > 0 && (
+        <div className="bg-white border border-stone-200 divide-y divide-stone-100">
+          {history.map(({ reset: r, fuel, hrs, cash }) => (
+            <div key={r.id} className="px-4 py-3 flex items-start justify-between gap-3">
+              <div className="text-xs text-stone-700 space-y-0.5 min-w-0">
+                <div className="text-sm font-medium text-stone-900">{r.date}</div>
+                {gapLine(t('reset.fuel'), fuel, fmtBarrels, 'bbl')}
+                {gapLine(t('reset.hrs'), hrs, (n) => fmtNum(n, 0), 'hrs')}
+                {gapLine(t('reset.cash'), cash, fmtETB, 'ETB')}
+                <div className="text-stone-500 break-words">📝 {r.reason}</div>
+              </div>
+              <button onClick={() => handleDelete(r)} className={SMALL_CLS}>{t('edit.delete')}</button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Inputs({ site, inputs, profile, onRefresh }) {
   const { t } = useT();
   const [form, setForm] = useState(inputs);
@@ -3737,7 +3915,7 @@ function Inputs({ site, inputs, profile, onRefresh }) {
 // ============================================================
 // The bot runs in Supabase and is deployed by hand, so it can fall behind the app.
 // scripts/check-telegram-calc.mjs keeps this equal to BOT_VERSION in the bot's code.
-const TELEGRAM_BOT_VERSION = 'f71084c057';
+const TELEGRAM_BOT_VERSION = '7638b1d94b';
 const TELEGRAM_BOT_FILE = 'https://github.com/Semegn/armada-mining/blob/main/supabase/functions/telegram-reports/index.ts';
 
 function TelegramSettings({ site, profile }) {
@@ -4083,6 +4261,8 @@ export default function App() {
   const [millingResults, setMillingResults] = useState([]);
   const [excavatorLogs, setExcavatorLogs] = useState([]);
   const [samples, setSamples] = useState([]);
+  // null until loaded; 'missing' when the balance_resets table isn't in the database yet (migration 009).
+  const [resets, setResets] = useState(null);
   const [page, setPage] = useState('dashboard');
   const [loading, setLoading] = useState(true);
   const [bootError, setBootError] = useState('');
@@ -4158,10 +4338,11 @@ export default function App() {
   const refreshSiteData = async () => {
     if (!site) return;
     const primary = isPrimarySite(site);
-    const [inputsR, logsR, txR, shaftsR, sacksR, resultsR, excavatorR, samplesR] = await Promise.all([
+    const [inputsR, logsR, txR, resetsR, shaftsR, sacksR, resultsR, excavatorR, samplesR] = await Promise.all([
       supabase.from('inputs').select('*').eq('site_id', site.id).maybeSingle(),
       supabase.from('daily_logs').select('*').eq('site_id', site.id).order('date', { ascending: false }),
       supabase.from('transactions').select('*').eq('site_id', site.id).order('date', { ascending: false }),
+      supabase.from('balance_resets').select('*').eq('site_id', site.id).order('date', { ascending: false }),
       // Only primary sites read these tables.
       ...(primary ? [
         supabase.from('shafts').select('*').eq('site_id', site.id).order('name'),
@@ -4174,6 +4355,7 @@ export default function App() {
     setInputs(inputsR.data);
     setLogs(logsR.data || []);
     setTransactions(txR.data || []);
+    setResets(resetsR.error ? 'missing' : (resetsR.data || []));
     setShafts(shaftsR?.data || []);
     setSackCounts(sacksR?.data || []);
     setMillingResults(resultsR?.data || []);
@@ -4182,6 +4364,17 @@ export default function App() {
   };
 
   useEffect(() => { refreshSiteData(); }, [site]);
+
+  // Every balance on screen counts on from the latest balance reset. The Statement still lists real entries only.
+  const balance = useMemo(() => {
+    if (!site || !inputs) return { transactions, gaps: [], at: () => null };
+    const upTo = (rows, d) => rows.filter((r) => r.date <= d);
+    const balanceAt = isPrimarySite(site)
+      ? (txs, d) => primarySnap(inputs, shafts, [], upTo(millingResults, d), upTo(excavatorLogs, d), txs)
+      : (txs, d) => weeklySnap(inputs, upTo(logs, d), txs, weekStart(d));
+    const r = withResets(transactions, Array.isArray(resets) ? resets : [], balanceAt);
+    return { ...r, at: (d) => balanceAt(upTo(r.transactions, d), d) };
+  }, [site, inputs, logs, transactions, resets, shafts, millingResults, excavatorLogs]);
 
   // Alluvial and primary sites have different tabs: after switching sites, or turning the
   // excavator off, go to the Dashboard if the open tab isn't there.
@@ -4263,10 +4456,10 @@ export default function App() {
         onLogout={handleLogout}
         excavatorOn={!!inputs?.excavator_on}
       >
-        {page === 'dashboard' && !primary && <Dashboard site={site} inputs={inputs} logs={logs} transactions={transactions} />}
+        {page === 'dashboard' && !primary && <Dashboard site={site} inputs={inputs} logs={logs} transactions={balance.transactions} />}
         {page === 'dashboard' && primary && (
           <PrimaryDashboard inputs={inputs} shafts={shafts} sackCounts={sackCounts} results={millingResults}
-            excavatorLogs={excavatorLogs} transactions={transactions} />
+            excavatorLogs={excavatorLogs} transactions={balance.transactions} />
         )}
         {page === 'daily' && !primary && <DailyLogs site={site} logs={logs} profile={profile} onRefresh={refreshSiteData} />}
         {page === 'shafts' && primary && (
@@ -4281,16 +4474,22 @@ export default function App() {
             profile={profile} onRefresh={refreshSiteData} />
         )}
         {page === 'excavator' && primary && inputs?.excavator_on && (
-          <ExcavatorLogs site={site} logs={excavatorLogs} inputs={inputs} transactions={transactions}
+          <ExcavatorLogs site={site} logs={excavatorLogs} inputs={inputs} transactions={balance.transactions}
             profile={profile} onRefresh={refreshSiteData} />
         )}
         {page === 'transactions' && (
           <Transactions site={site} transactions={transactions} profile={profile} onRefresh={refreshSiteData}
             expenseCategories={primary ? primaryCategories(!!inputs?.excavator_on) : undefined} />
         )}
-        {page === 'weekly' && !primary && <WeeklyReport inputs={inputs} logs={logs} transactions={transactions} />}
+        {page === 'weekly' && !primary && <WeeklyReport inputs={inputs} logs={logs} transactions={balance.transactions} />}
         {page === 'history' && <ChangeHistory site={site} shafts={shafts} />}
-        {page === 'inputs' && profile.role === 'super_admin' && <Inputs site={site} inputs={inputs} profile={profile} onRefresh={refreshSiteData} />}
+        {page === 'inputs' && profile.role === 'super_admin' && (
+          <>
+            <BalanceResets site={site} inputs={inputs} profile={profile} resets={resets} balance={balance} onRefresh={refreshSiteData} />
+            <div className="h-6" />
+            <Inputs site={site} inputs={inputs} profile={profile} onRefresh={refreshSiteData} />
+          </>
+        )}
         {page === 'language' && profile.role === 'super_admin' && <TranslationsAdmin profile={profile} />}
       </Shell>
     </LocaleProvider>

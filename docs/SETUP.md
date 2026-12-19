@@ -51,6 +51,22 @@ Changes to the live database are kept as numbered SQL files in `docs/migrations/
 3. Never edit a file that has already been run. Add a new numbered file instead.
 4. Each file ends with commented-out UNDO steps in case a change has to be reversed.
 
+## Balance resets
+
+When the figures in the app drift from what is really on site, the super admin can reset
+them: Inputs → Balance Reset. Enter the date of the count and the counted fuel left
+(barrels), machine hours left and/or cash on hand; leave a figure blank to keep it as it
+is. A reason is required. The form shows what the app says on that date for comparison.
+
+From that date the app, and the Telegram reports, count on from the counted figures.
+Past entries, production and profit are not changed: the Statement still lists only real
+entries, and net profit stays as recorded. Each reset is listed under the form with the
+gap it closed, appears in Change History, and is shown in that day's (and week's)
+Telegram report. Deleting a reset puts the balances back to the calculated figures.
+
+Needs `docs/migrations/009_balance_resets.sql`. Until it has been run, the Balance Reset
+section says so and everything else works as before.
+
 ## Primary sites
 
 A site is either **alluvial** (excavator, washing, daily logs) or **primary** (hard rock:
