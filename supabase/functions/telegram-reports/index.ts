@@ -37,7 +37,7 @@ const SETTLE_MINUTES = 30;          // post a day's report this long after its d
 const AUTO_POST_DAYS = 3;           // only logs from the last few days are posted automatically
 // The app compares this with its TELEGRAM_BOT_VERSION to warn when this bot needs redeploying.
 // scripts/check-telegram-calc.mjs says what it must be after any change to this file.
-const BOT_VERSION = 'f71084c057';
+const BOT_VERSION = '7638b1d94b';
 
 // ---- Copied verbatim from src/App.jsx so the reports match the app exactly. ----
 // ---- Do not edit here. After changing them in App.jsx, copy them again and run ----
@@ -125,7 +125,7 @@ function weeklySnap(inputs, logs, transactions, selectedWeek) {
     grossGold, netSaleableGold, goldSold, goldOnHand, cleaningHrs, prepHrs, totalHrs,
     avgGperHr: totalHrs > 0 ? grossGold / totalHrs : 0,
     goldSaleRevenue, totalCosts, profitSharePaid, profit, costPerGram, cashOnHand,
-    logCount: snapLogs.length, txCount: snapTxs.length,
+    logCount: snapLogs.length, txCount: snapTxs.filter((t) => !t.reset).length,
   };
 }
 // ---- End of copied code. ----
@@ -251,6 +251,40 @@ function primarySnap(inputs, shafts, sackCounts, results, excavatorLogs, transac
   };
 }
 const daysBetween = (from, to) => Math.round((new Date(to) - new Date(from)) / 86400000);
+
+// Balance resets: fuel, machine hours or cash counted on site by the super admin on a date.
+// Each reset adds statement rows dated that day (marked reset: true) that move the calculated
+// balance to the counted figure, so every total after it counts on from the real number.
+// They cost nothing and are not gold sales, so profit and production stay as recorded.
+// balanceAt(transactions, date) gives the snapshot at the end of `date` from those transactions.
+function withResets(transactions, resets, balanceAt) {
+  const isSet = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+  const ordered = [...(resets || [])].sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1)
+    : String(a.created_at || '').localeCompare(String(b.created_at || ''))));
+  let rows = transactions;
+  const gaps = [];
+  for (const r of ordered) {
+    const now = balanceAt(rows.filter((t) => t.date <= r.date), r.date);
+    const gap = { reset: r, fuel: null, hrs: null, cash: null };
+    const added = [];
+    if (isSet(r.fuel_barrels)) {
+      gap.fuel = { from: now.fuelRemainingBarrels, to: Number(r.fuel_barrels) };
+      added.push({ type: 'expense', category: 'Fuel', amount: 0, fuel_barrels_topped_up: gap.fuel.to - gap.fuel.from });
+    }
+    if (isSet(r.machine_hrs)) {
+      gap.hrs = { from: now.machineHrsRemaining, to: Number(r.machine_hrs) };
+      added.push({ type: 'expense', category: 'Machine Rental', amount: 0, machine_hrs_topped_up: gap.hrs.to - gap.hrs.from });
+    }
+    if (isSet(r.cash_etb)) {
+      gap.cash = { from: now.cashOnHand, to: Number(r.cash_etb) };
+      added.push({ type: 'credit', category: 'Balance Reset', amount: gap.cash.to - gap.cash.from });
+    }
+    rows = [...rows, ...added.map((x) => ({ ...x, id: `reset-${r.id}-${x.category}`, site_id: r.site_id, date: r.date,
+      created_at: r.created_at, reset: true }))];
+    gaps.push(gap);
+  }
+  return { transactions: rows, gaps };
+}
 // ---- End of copied code. ----
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -288,10 +322,24 @@ const headerLine = (snap, site, title, period) =>
   `<b>${period}</b> · ${escapeHtml(statusText(snap))}`;
 
 // The position at the end of `day`: the app's weekly snapshot of everything dated up to that day.
-const endOfDay = ({ inputs, logs, txs }, day) => {
+// Balances count on from the latest balance reset (calcTxs); the statement itself is data.txs.
+const endOfDay = ({ inputs, logs, calcTxs }, day) => {
   const upTo = (rows) => rows.filter((r) => r.date <= day);
-  return weeklySnap(inputs, upTo(logs), upTo(txs), weekStart(day));
+  return weeklySnap(inputs, upTo(logs), upTo(calcTxs), weekStart(day));
 };
+
+// One line per balance reset dated in the period: counted figure, and what the app had said.
+const resetBlocks = (data, from, to) => data.resetGaps
+  .filter((g) => g.reset.date >= from && g.reset.date <= to)
+  .map(({ reset, fuel, hrs, cash }) => {
+    const part = (label, g, fmt, unit) => (g ? `${label} ${fmt(g.from)} → ${fmt(g.to)} ${unit}` : null);
+    const parts = [part('Fuel', fuel, fmtBarrels, 'bbl'), part('Machine hrs', hrs, (n) => fmtNum(n, 0), 'hrs'),
+      part('Cash', cash, fmtETB, 'ETB')].filter(Boolean);
+    return `⚖️ <b>Balances reset to the site count</b>${from === to ? '' : ` (${prettyDate(reset.date)})`}
+` +
+      `${escapeHtml(parts.join(' · '))}
+<i>${escapeHtml(String(reset.reason).slice(0, 300))}</i>`;
+  });
 
 // Fuel, machine hours and cash: always fuel; the other two only when they are below their limit.
 const stockRows = (snap, inputs, { excavator = true } = {}) => [
@@ -311,12 +359,14 @@ function dailyBlocks(data, day) {
     row('Clean hours', plain(log.cleaning_hrs), 'hrs'),
     row('Fuel used', plain(log.fuel_received_barrels), 'bbl'),
   ] : [];
-  return [block(`${header}${log ? '' : '\n⚠ No daily log entered for this day.'}`, [...today, ...stockRows(snap, inputs)])];
+  return [block(`${header}${log ? '' : '\n⚠ No daily log entered for this day.'}`, [...today, ...stockRows(snap, inputs)]),
+    ...resetBlocks(data, day, day)];
 }
 
 // The week that starts on `monday`: what it produced, and where things stand at its end.
-function weeklyBlocks({ site, inputs, logs, txs }, monday) {
-  const snap = weeklySnap(inputs, logs, txs, monday);
+function weeklyBlocks(data, monday) {
+  const { site, inputs, logs, calcTxs } = data;
+  const snap = weeklySnap(inputs, logs, calcTxs, monday);
   const week = logs.filter((l) => l.date >= monday && l.date <= snap.weekEnd);
   const sum = (k) => week.reduce((s, l) => s + (Number(l[k]) || 0), 0);
   return [block(headerLine(snap, site, 'WEEKLY', `${prettyDate(monday)} – ${prettyDate(snap.weekEnd)}`), [
@@ -324,7 +374,7 @@ function weeklyBlocks({ site, inputs, logs, txs }, monday) {
     row('Clean hours', fmtNum(sum('cleaning_hrs'), 0), 'hrs'),
     row('Net profit', fmtETB(snap.profit), 'ETB', snap.profit < 0),
     ...stockRows(snap, inputs),
-  ])];
+  ]), ...resetBlocks(data, monday, snap.weekEnd)];
 }
 
 
@@ -339,7 +389,7 @@ const isOpenOn = (s, day) => (!s.opened_on || s.opened_on <= day) && (!s.closed_
 
 // The position at the end of `day`: the app's primary snapshot of everything dated up to it.
 const primaryEndOf = (data, day) => primarySnap(data.inputs, data.shafts, datedUpTo(data.sacks, day),
-  datedUpTo(data.results, day), datedUpTo(data.exc, day), datedUpTo(data.txs, day));
+  datedUpTo(data.results, day), datedUpTo(data.exc, day), datedUpTo(data.calcTxs, day));
 
 // Everything the write-up may use. Claude gets these facts and nothing else.
 function primaryFacts(data, from, to) {
@@ -387,6 +437,12 @@ function primaryFacts(data, from, to) {
       date: x.date, pit: nameOf[x.shaft_id], type: x.sample_type, depth_m: x.depth_m === null ? null : Number(x.depth_m),
       visible_gold: !!x.visible_gold, description: x.description, photos: (x.photo_paths || []).length,
     })),
+    balance_resets: data.resetGaps.filter((g) => g.reset.date >= from && g.reset.date <= to).map(({ reset, fuel, hrs, cash }) => ({
+      date: reset.date, reason: reset.reason,
+      ...(fuel ? { fuel_barrels_app_said: round(fuel.from, 1), fuel_barrels_counted: fuel.to } : {}),
+      ...(hrs ? { machine_hours_app_said: round(hrs.from, 0), machine_hours_counted: hrs.to } : {}),
+      ...(cash ? { cash_etb_app_said: Math.round(cash.from), cash_etb_counted: cash.to } : {}),
+    })),
     statement_entries: datedIn(txs, from, to).map((t) => ({
       date: t.date, type: t.type, category: t.category, amount_etb: Number(t.amount), notes: t.notes || null,
     })),
@@ -426,7 +482,7 @@ function primaryFigureBlocks(data, from, to, title) {
     row('Gold milled', plain(milled.reduce((s, r) => s + r.gold_g, 0)), 'g'),
     row('Grade to date', fmtNum(snap.gPerSack, 2), 'g/sk'),
     ...stockRows(snap, inputs, { excavator: snap.excavatorOn }),
-  ])];
+  ]), ...resetBlocks(data, from, to)];
 }
 
 
@@ -541,26 +597,33 @@ Object.assign(FIELD_LABELS, {
     date: ['Date', ''], exploration_hrs: ['Exploration hours', 'hrs'], production_hrs: ['Production hours', 'hrs'], idle_hrs: ['Idle hours', 'hrs'],
     excavator_fuel_barrels: ['Excavator fuel', 'bbl'], mill_fuel_barrels: ['Mill fuel', 'bbl'], notes: ['Notes', ''],
   },
+  balance_resets: {
+    date: ['Date', ''], fuel_barrels: ['Fuel counted', 'bbl'], machine_hrs: ['Machine hours counted', 'hrs'],
+    cash_etb: ['Cash counted', 'ETB'], reason: ['Reason', ''],
+  },
   shaft_samples: {
     date: ['Date', ''], pit: ['Pit', ''], depth_m: ['Depth', 'm'], sample_type: ['Type', ''], visible_gold: ['Visible gold', ''],
     description: ['Description', ''], photo_paths: ['Photos', ''],
   },
 });
-const WATCHED_TABLES = ['daily_logs', 'transactions', 'sack_counts', 'milling_results', 'excavator_logs', 'shaft_samples'];
+const WATCHED_TABLES = ['daily_logs', 'transactions', 'sack_counts', 'milling_results', 'excavator_logs', 'shaft_samples', 'balance_resets'];
 const TABLE_WORDS = {
   daily_logs: 'Daily log', transactions: 'Statement', sack_counts: 'Daily entry', milling_results: 'Result',
-  excavator_logs: 'Excavator day', shaft_samples: 'Sample',
+  excavator_logs: 'Excavator day', shaft_samples: 'Sample', balance_resets: 'Balance reset',
 };
 const PRIMARY_SUMMARY = {
   sack_counts: (r) => `${r.pit} · ${plain(r.sacks)} sacks${r.depth_m !== null && r.depth_m !== undefined ? ` · ${plain(r.depth_m)} m` : ''}${r.vein ? ` · ${VEIN_WORDS[r.vein]}` : ''}`,
   milling_results: (r) => `${r.pit} · ${plain(r.gold_g)} g from ${plain(r.sacks_milled)} sacks`,
   excavator_logs: (r) => `hours ${plain(r.exploration_hrs)}/${plain(r.production_hrs)}/${plain(r.idle_hrs)} · fuel ${plain(r.excavator_fuel_barrels)}/${plain(r.mill_fuel_barrels)} bbl`,
   shaft_samples: (r) => `${r.pit} · ${SAMPLE_WORDS[r.sample_type] || r.sample_type}: ${String(r.description || '').slice(0, 120)}`,
+  balance_resets: (r) => [r.fuel_barrels != null ? `fuel ${plain(r.fuel_barrels)} bbl` : null,
+    r.machine_hrs != null ? `machine hours ${plain(r.machine_hrs)}` : null, r.cash_etb != null ? `cash ${fmtETB(r.cash_etb)} ETB` : null]
+    .filter(Boolean).join(' · ') + ` · ${String(r.reason || '').slice(0, 120)}`,
 };
 
 // Bookkeeping columns that change on every save and mean nothing to readers.
 const IGNORED_FIELDS = new Set(['id', 'site_id', 'created_at', 'updated_at', 'synced_at', 'created_offline',
-  'logged_by', 'entered_by', 'updated_by', 'week_start', 'shaft_id']);
+  'logged_by', 'entered_by', 'updated_by', 'created_by', 'week_start', 'shaft_id']);
 const fieldValue = (key, v) =>
   (v === null || v === undefined || v === '' ? '—' : key === 'amount' ? fmtETB(v) : typeof v === 'number' ? plain(v)
     : key === 'photo_paths' && Array.isArray(v) ? String(v.length) : String(v));
@@ -656,10 +719,22 @@ async function loadSite(siteId) {
   if (siteRes.error) throw new Error(`sites: ${siteRes.error.message}`);
   if (inputsRes.error) throw new Error(`inputs: ${inputsRes.error.message}`);
   if (!siteRes.data || !inputsRes.data) throw new Error('Site or its Inputs not found.');
-  if (siteRes.data.site_type !== 'primary') return { site: siteRes.data, inputs: inputsRes.data, logs, txs };
+  // Balance resets (migration 009): none until that table exists.
+  const resets = await loadAll('balance_resets', siteId).catch(() => []);
+  const inputs = inputsRes.data;
+  const upTo = (rows, d) => rows.filter((r) => r.date <= d);
+  const withBalances = (data, balanceAt) => {
+    const { transactions, gaps } = withResets(txs, resets, balanceAt);
+    return { ...data, calcTxs: transactions, resetGaps: gaps };
+  };
+  if (siteRes.data.site_type !== 'primary') {
+    return withBalances({ site: siteRes.data, inputs, logs, txs },
+      (t, d) => weeklySnap(inputs, upTo(logs, d), t, weekStart(d)));
+  }
   const [shafts, sacks, results, exc, samples] = await Promise.all(
     ['shafts', 'sack_counts', 'milling_results', 'excavator_logs', 'shaft_samples'].map((t) => loadAll(t, siteId)));
-  return { site: siteRes.data, inputs: inputsRes.data, logs, txs, primary: true, shafts, sacks, results, exc, samples };
+  return withBalances({ site: siteRes.data, inputs, logs, txs, primary: true, shafts, sacks, results, exc, samples },
+    (t, d) => primarySnap(inputs, shafts, [], upTo(results, d), upTo(exc, d), t));
 }
 
 async function channelFor(siteId) {

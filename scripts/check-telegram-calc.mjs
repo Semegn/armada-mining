@@ -19,7 +19,7 @@ const grab = (src, name) => {
 
 let ok = true;
 for (const name of ['weekStart', 'addDays', 'fmtETB', 'fmtNum', 'fmtBarrels', 'weeklySnap',
-  'phaseHistory', 'resultPhase', 'pitProgress', 'sumOf', 'byNewest', 'shaftStats', 'primarySnap', 'daysBetween']) {
+  'phaseHistory', 'resultPhase', 'pitProgress', 'sumOf', 'byNewest', 'shaftStats', 'primarySnap', 'daysBetween', 'withResets']) {
   const inApp = grab(app, name);
   const inBot = grab(bot, name);
   if (inApp && inApp === inBot) {
