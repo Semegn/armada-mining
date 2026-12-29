@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ink">#1C1917</color>
+    <color name="paper">#FAF5F0</color>
+    <color name="amber">#B45309</color>
+    <!-- Behind the phone's back, home and recents buttons where they lie over the page. -->
+    <color name="bar">#E6FAF5F0</color>
+</resources>
