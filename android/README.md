@@ -14,14 +14,29 @@ cd android
 ./gradlew :app:assembleRelease
 ```
 
-The app is then in `app/build/outputs/apk/release/app-release.apk`. With a phone connected by cable:
+The app is then in `app/build/outputs/apk/release/app-release.apk`, signed with this computer's test key. That is for trying it out.
+With a phone connected by cable:
 
 ```bash
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-It is signed with this computer's test key. The Play Store needs its own key, and an app signed with
-another key can only be installed after removing the first one.
+## Give it to other people
+
+In a terminal window, because it asks for the password of the signing key:
+
+```bash
+./scripts/release.sh
+```
+
+This builds the app and signs it with Armada Mining's own key. The file for people's phones is then in `release`, named after
+its version, such as `ArmadaMining-1.0.0.apk`.
+
+- The first time, it makes the key: `~/Armada Mining signing key/armada-mining.p12`. The key stays out of the project, because the project is public.
+- Keep a copy of the key in a second safe place, and the password apart from it. Without both, phones that have the app can't get updates.
+- `signing-key.sha256` is the key's fingerprint. The script checks it every time, so that a wrong key can't be used by mistake.
+- For every new version, raise `versionCode` and `versionName` in `app/build.gradle.kts` first.
+- Android doesn't install this version over the test version, or the other way round. Remove the app from the phone first. The records are in the database and stay there.
 
 ## Check it against the website
 
