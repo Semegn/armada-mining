@@ -1,0 +1,14 @@
+# Build output and machine-specific files
+.gradle/
+.kotlin/
+build/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+.idea/
+*.iml
+captures/
+.cxx/
+.DS_Store

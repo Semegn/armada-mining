@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Everything the app says is in core/…/Texts.kt, because people translate it inside the app. -->
+<resources>
+    <string name="app_name" translatable="false">Armada Mining</string>
+</resources>
