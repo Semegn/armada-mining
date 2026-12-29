@@ -26,7 +26,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // Signed with the test key every Android developer machine has. A Play Store version needs its own key.
+            // Signed with this computer's test key, for trying it out. scripts/release.sh signs the version for other people.
             signingConfig = signingConfigs.getByName("debug")
         }
         // Talks to the made-up server in android/mock-server on this computer instead of the live database.
